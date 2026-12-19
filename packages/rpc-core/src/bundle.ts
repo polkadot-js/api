@@ -14,7 +14,7 @@ import { Observable, publishReplay, refCount } from 'rxjs';
 import { LRUCache } from '@polkadot/rpc-provider';
 import { rpcDefinitions } from '@polkadot/types';
 import { unwrapStorageSi } from '@polkadot/types/util';
-import { hexToU8a, isFunction, isNull, isUndefined, lazyMethod, logger, memoize, objectSpread, u8aConcat, u8aToU8a } from '@polkadot/util';
+import { hexToU8a, isFunction, isNull, isUndefined, lazyMethod, logger, memoize, objectSpread, u8aConcat, u8aToHex, u8aToU8a } from '@polkadot/util';
 
 import { drr, refCountDelay } from './util/index.js';
 
@@ -54,6 +54,7 @@ const EMPTY_META = {
 };
 
 const RPC_CORE_DEFAULT_CAPACITY = 1024 * 10 * 10;
+const BLOCK_REGISTRY_CACHE_CAPACITY = 256;
 
 // utility method to create a nicely-formatted error
 /** @internal */
@@ -177,12 +178,37 @@ export class RpcCore {
   }
 
   /**
-   * @description Sets a registry swap (typically from Api)
+   * @description Sets a registry swap and caches recent resolved registries by block hash
    */
   public setRegistrySwap (registrySwap: (blockHash: Uint8Array) => Promise<{ registry: Registry }>): void {
-    this.#getBlockRegistry = memoize(registrySwap, {
-      getInstanceId: () => this.#instanceId
-    });
+    const cache = new LRUCache(BLOCK_REGISTRY_CACHE_CAPACITY, null);
+    const pending = new Map<string, Promise<{ registry: Registry }>>();
+
+    this.#getBlockRegistry = (blockHash) => {
+      const key = u8aToHex(blockHash);
+      const cached = cache.get<{ registry: Registry }>(key);
+
+      if (cached) {
+        return Promise.resolve(cached);
+      }
+
+      let lookup = pending.get(key);
+
+      if (!lookup) {
+        // Keep promises only while in flight: even a settled promise can retain async-local state.
+        lookup = registrySwap(blockHash).then((resolved) => {
+          cache.set(key, resolved);
+
+          return resolved;
+        }).finally(() => {
+          pending.delete(key);
+        });
+
+        pending.set(key, lookup);
+      }
+
+      return lookup;
+    };
   }
 
   /**

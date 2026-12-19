@@ -5,9 +5,12 @@
 
 import type { RpcInterface } from './types/index.js';
 
+import { firstValueFrom } from 'rxjs';
+
 import { createTestPairs } from '@polkadot/keyring/testingPairs';
 import { MockProvider } from '@polkadot/rpc-provider/mock';
 import { TypeRegistry } from '@polkadot/types/create';
+import { u8aToHex } from '@polkadot/util';
 
 import { RpcCore } from './index.js';
 
@@ -24,6 +27,59 @@ describe('Cached Observables', (): void => {
 
   afterEach(async () => {
     await provider.disconnect();
+  });
+
+  describe('Historical block registries', (): void => {
+    const historicalRegistry = new TypeRegistry();
+    const blockHash = (block: number): string => `0x${block.toString(16).padStart(64, '0')}`;
+    const read = (hash: string, count = 1) => firstValueFrom(rpc.state.getKeysPaged('0x1234', count, undefined, hash));
+
+    it('shares concurrent lookups and reuses resolved registries for the same block', async (): Promise<void> => {
+      const lookup = jest.fn(() => Promise.resolve({ registry: historicalRegistry }));
+      const hash = blockHash(1);
+
+      rpc.setRegistrySwap(lookup);
+
+      const results = await Promise.all([
+        read(hash),
+        read(hash, 2)
+      ]);
+
+      expect(results[0].registry).toBe(historicalRegistry);
+      expect(results[1].registry).toBe(historicalRegistry);
+      expect((await read(hash, 3)).registry).toBe(historicalRegistry);
+      expect(lookup).toHaveBeenCalledTimes(1);
+    });
+
+    it('evicts old block hashes and loads the correct registry when they are requested again', async (): Promise<void> => {
+      const oldestHash = blockHash(1);
+      const lookup = jest.fn((hash: Uint8Array) => Promise.resolve({
+        registry: u8aToHex(hash) === oldestHash ? historicalRegistry : registry
+      }));
+
+      rpc.setRegistrySwap(lookup);
+
+      for (let block = 1; block <= 257; block++) {
+        await read(blockHash(block));
+      }
+
+      expect((await read(blockHash(257), 2)).registry).toBe(registry);
+      expect(lookup).toHaveBeenCalledTimes(257);
+      expect((await read(oldestHash, 2)).registry).toBe(historicalRegistry);
+      expect(lookup).toHaveBeenCalledTimes(258);
+    });
+
+    it('retries a rejected registry lookup at the same block', async (): Promise<void> => {
+      const lookup = jest.fn(() => Promise.resolve({ registry: historicalRegistry }));
+      const hash = blockHash(1);
+
+      lookup.mockImplementationOnce(() => Promise.reject(new Error('temporary registry failure')));
+      rpc.setRegistrySwap(lookup);
+
+      await expect(read(hash)).rejects.toThrow('temporary registry failure');
+      expect((await read(hash, 2)).registry).toBe(historicalRegistry);
+      expect(lookup).toHaveBeenCalledTimes(2);
+    });
   });
 
   it('creates a single observable for subscriptions (multiple calls)', (): void => {
