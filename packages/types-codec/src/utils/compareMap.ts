@@ -18,11 +18,23 @@ function notEntry (value: unknown): boolean {
 }
 
 function compareMapArray (a: Map<unknown, unknown>, b: [unknown, unknown][]): boolean {
-  // equal number of entries and each entry in the array should match
-  return (a.size === b.length) && !b.some((e) =>
-    notEntry(e) ||
-    hasMismatch(a.get(e[0]), e[1])
-  );
+  if (a.size !== b.length) {
+    return false;
+  }
+
+  const seen = new Set<unknown>();
+
+  for (let i = 0; i < b.length; i++) {
+    const e = b[i];
+
+    if (notEntry(e) || seen.has(e[0]) || hasMismatch(a.get(e[0]), e[1])) {
+      return false;
+    }
+
+    seen.add(e[0]);
+  }
+
+  return true;
 }
 
 // NOTE These are used internally and when comparing objects, we expect that

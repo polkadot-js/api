@@ -4,8 +4,23 @@
 import { isObject } from '@polkadot/util';
 
 function compareSetArray (a: Set<unknown>, b: any[]): boolean {
-  // equal number of entries and each entry in the array should match
-  return (a.size === b.length) && !b.some((e) => !a.has(e));
+  if (a.size !== b.length) {
+    return false;
+  }
+
+  const seen = new Set<unknown>();
+
+  for (let i = 0; i < b.length; i++) {
+    const e = b[i];
+
+    if (!a.has(e) || seen.has(e)) {
+      return false;
+    }
+
+    seen.add(e);
+  }
+
+  return true;
 }
 
 // NOTE These are used internally and when comparing objects, we expect that
