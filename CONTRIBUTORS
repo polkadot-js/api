@@ -150,6 +150,7 @@
        1	snowingfox                    	fix(api-derive): include erasValidatorIncentiveBudget in staking era rewards (#6273)
        1	Stephen Shelton               	Add transaction-payment runtime API V3 (#5430)
        1	Tim B                         	added EthRTApiV5 ifaces (#5680)
+       1	vanillascent                  	fix(rpc-core): bound historical block registry cache (#6294)
        1	WoeOm                         	adapt Darwinia, Crab Network types (#3498)
        1	Xat_MassacrE                  	Fix packages/types/src/codec/utils/encodeTypes.ts encodeSubTypes bug (#1544)
        1	xiaolou86                     	Fix typos (#5747)
