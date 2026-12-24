@@ -148,6 +148,7 @@
        1	Shunji Zhan                   	small polish (#5276)
        1	Snoppy                        	chore: fix typos (#5835)
        1	snowingfox                    	fix(api-derive): include erasValidatorIncentiveBudget in staking era rewards (#6273)
+       1	snuff12                       	fix(rpc-provider): let fetch set UTF-8 content length (#6289)
        1	Stephen Shelton               	Add transaction-payment runtime API V3 (#5430)
        1	Tim B                         	added EthRTApiV5 ifaces (#5680)
        1	vanillascent                  	fix(rpc-core): bound historical block registry cache (#6294)
