@@ -11,7 +11,7 @@ import type { HexString } from '@polkadot/util/types';
 import type { ApiBase, ApiDecoration, ApiOptions, ApiTypes, DecorateMethod } from '../types/index.js';
 import type { VersionedRegistry } from './types.js';
 
-import { firstValueFrom, map, of, switchMap } from 'rxjs';
+import { firstValueFrom, from, map, of, switchMap } from 'rxjs';
 
 import { Metadata, TypeRegistry } from '@polkadot/types';
 import { LATEST_EXTRINSIC_VERSION } from '@polkadot/types/extrinsic/constants';
@@ -301,7 +301,7 @@ export abstract class Init<ApiType extends ApiTypes> extends Decorate<ApiType> {
         // only retrieve the metadata when the on-chain version has been changed
         this._runtimeVersion?.specVersion.eq(version.specVersion)
           ? of(false)
-          : this._rpcCore.state.getMetadata().pipe(
+          : from(this._retrieveMetadata(version.apis)).pipe(
             map((metadata: Metadata): boolean => {
               l.log(`Runtime version updated to spec=${version.specVersion.toString()}, tx=${version.transactionVersion.toString()}`);
 

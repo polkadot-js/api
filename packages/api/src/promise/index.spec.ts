@@ -10,7 +10,10 @@ import { createPair } from '@polkadot/keyring/pair';
 import { createTestKeyring } from '@polkadot/keyring/testing';
 import { MockProvider } from '@polkadot/rpc-provider/mock';
 import { TypeRegistry } from '@polkadot/types';
+import metadataV14 from '@polkadot/types-support/metadata/v14/substrate-hex';
+import metadataV16 from '@polkadot/types-support/metadata/v16/substrate-hex';
 import { hexToU8a } from '@polkadot/util';
+import { blake2AsHex } from '@polkadot/util-crypto';
 
 import { SingleAccountSigner } from '../test/index.js';
 import { ApiPromise } from './index.js';
@@ -106,6 +109,65 @@ describe('ApiPromise', (): void => {
         throw new Error('Expected an error but none occurred.');
       } catch {
         // Pass
+      }
+    });
+  });
+
+  describe('runtime upgrades', (): void => {
+    // state_getMetadata only ever returns V14, newer versions are served by the runtime Metadata api
+    class UpgradeProvider extends MockProvider {
+      public override async send <T = any> (method: string, params: unknown[]): Promise<T> {
+        switch (method) {
+          case 'state_call':
+            return (
+              params[0] === 'Metadata_metadata_versions'
+                ? registry.createType('Vec<u32>', [14, 16]).toHex()
+                : metadataV16
+            ) as T;
+
+          case 'state_getMetadata':
+            return metadataV14 as T;
+
+          case 'state_getRuntimeVersion':
+            return this.version(1) as T;
+
+          default:
+            return super.send(method, params);
+        }
+      }
+
+      public upgrade (specVersion: number): void {
+        Object
+          .values(this.subscriptions['state_subscribeRuntimeVersion'].callbacks)
+          .forEach((cb) => cb(null, this.version(specVersion)));
+      }
+
+      private version (specVersion: number): HexString {
+        return registry.createType('RuntimeVersion', { apis: [[blake2AsHex('Metadata', 64), 2]], specVersion }).toHex();
+      }
+    }
+
+    it('keeps the metadata version and the runtime apis', async (): Promise<void> => {
+      const provider = new UpgradeProvider(new TypeRegistry());
+      const api = await ApiPromise.create({ provider, throwOnConnect: true });
+
+      try {
+        const sections = Object.keys(api.call);
+
+        expect(api.runtimeMetadata.version).toBe(16);
+        expect(sections.includes('nominationPoolsApi')).toBe(true);
+
+        const decorated = new Promise<void>((resolve) => api.once('decorated', () => resolve()));
+
+        provider.upgrade(2);
+        await decorated;
+
+        expect(api.runtimeVersion.specVersion.toNumber()).toBe(2);
+        expect(api.runtimeMetadata.version).toBe(16);
+        expect(Object.keys(api.call)).toEqual(sections);
+      } finally {
+        await api.disconnect();
+        await provider.disconnect();
       }
     });
   });
