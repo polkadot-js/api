@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import type { Bytes } from '@polkadot/types-codec';
-import type { AnyJson, BareOpts, Registry } from '@polkadot/types-codec/types';
+import type { AnyJson, BareOpts, Codec, Registry } from '@polkadot/types-codec/types';
 import type { HexString } from '@polkadot/util/types';
 import type { BlockHash } from '../interfaces/chain/index.js';
 import type { ExtrinsicPayloadV5 } from '../interfaces/extrinsics/index.js';
@@ -40,6 +40,37 @@ const PREAMBLES = {
 };
 
 /**
+ * @internal
+ *
+ * Decodes an assetId hex that has the Option byte, returning null when it is the bare value. Since a bare value
+ * can also start with 0x00/0x01 (e.g. a location with parents: 1), it only has the Option byte when it re-encodes
+ * to exactly the same hex.
+ */
+function decodeAssetIdOption (registry: Registry, value: HexString): Codec | null {
+  const hex = value.toLowerCase();
+
+  if (!hex.startsWith('0x00') && !hex.startsWith('0x01')) {
+    return null;
+  }
+
+  try {
+    const assetId = registry.createType('TAssetConversion', hexToU8a(hex));
+
+    return hex === '0x00' || hex === `0x01${assetId.toHex().slice(2)}`
+      ? assetId
+      : null;
+  } catch (error) {
+    // not valid with the Option byte, only treat it as the bare value when
+    // that uses all the bytes, otherwise we would sign a truncated assetId
+    if (registry.createType('TAssetConversion', hex).toHex() !== hex) {
+      throw error;
+    }
+
+    return null;
+  }
+}
+
+/**
  * HACK: In order to change the assetId from `number | object` to HexString (While maintaining the true type ie Option<TAssetConversion>),
  * to allow for easier generalization of the SignerPayloadJSON interface the below check is necessary. The ExtrinsicPayloadV4 class does not like
  * a value passed in as an Option, and can't decode it properly. Therefore, we ensure to convert the following below, and then pass the option as a unwrapped
@@ -51,12 +82,11 @@ const PREAMBLES = {
 export function decodeAssetId (registry: Registry, payload?: ExtrinsicPayloadValue | Uint8Array | HexString) {
   const maybeAsset = (payload as ExtrinsicPayloadValue)?.assetId;
 
-  // we only want to adjust the payload if the hex passed has the option,
-  // i.e. it starts with a valid 0x00 (None) or 0x01 (Some) prefix
-  if (maybeAsset && isHex(maybeAsset) && (maybeAsset.startsWith('0x00') || maybeAsset.startsWith('0x01'))) {
-    const assetId = registry.createType('TAssetConversion', hexToU8a(maybeAsset));
+  if (maybeAsset && isHex(maybeAsset)) {
+    const assetId = decodeAssetIdOption(registry, maybeAsset);
 
-    if (maybeAsset === '0x00' || maybeAsset === '0x01' + assetId.toHex().slice(2)) {
+    // we only want to adjust the payload if the hex passed has the option
+    if (assetId) {
       return {
         ...(payload as ExtrinsicPayloadValue),
         assetId: assetId.toJSON()

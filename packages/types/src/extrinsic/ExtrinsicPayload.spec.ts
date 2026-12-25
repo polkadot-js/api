@@ -86,6 +86,39 @@ describe('ExtrinsicPayload', (): void => {
     expect(ext.assetId.toJSON()).toEqual(ext2.assetId.toJSON());
   });
 
+  describe('assetId with & without the option byte', (): void => {
+    const reg = new TypeRegistry();
+
+    reg.setSignedExtensions(fallbackExtensions.concat(['ChargeAssetTxPayment']));
+
+    const encode = (assetId: string) =>
+      new ExtrinsicPayload(reg, { ...TEST_WITH_ASSET, assetId: assetId as `0x${string}` }, { version: 4 }).assetId.toHex();
+
+    const LOCATIONS = {
+      'parents 0, local asset': '0x0002043205011f',
+      'parents 1, Here': '0x0100',
+      'parents 1, PalletInstance': '0x01010432',
+      // https://github.com/polkadot-js/api/issues/6256
+      'parents 2, bridged USDC': '0x0204090200a10f043205e514',
+      'parents 2, bridged WETH': `0x02020907040300${'ab'.repeat(20)}`
+    };
+
+    Object.entries(LOCATIONS).forEach(([name, bare]): void => {
+      it(`handles ${name}`, (): void => {
+        const upper = bare.slice(2).toUpperCase();
+
+        expect(encode(bare)).toEqual(bare);
+        expect(encode(`0x${upper}`)).toEqual(bare);
+        expect(encode(`0x01${bare.slice(2)}`)).toEqual(bare);
+        expect(encode(`0x01${upper}`)).toEqual(bare);
+      });
+    });
+
+    it('throws instead of truncating when neither form is valid', (): void => {
+      expect(() => encode('0x01010432ff')).toThrow(/createType\(TAssetConversion\)/);
+    });
+  });
+
   it('handles toU8a(true) correctly', (): void => {
     expect(
       u8aToHex(
