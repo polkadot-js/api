@@ -104,6 +104,11 @@ export const v5: DefinitionsTypes = {
       },
       Polkadot: 'Null',
       Kusama: 'Null',
+      // Westend, Rococo & Wococo were removed in V5, the variants
+      // that follow kept their original indexes
+      __Unused4: 'Null',
+      __Unused5: 'Null',
+      __Unused6: 'Null',
       Ethereum: {
         chainId: 'Compact<u64>'
       },

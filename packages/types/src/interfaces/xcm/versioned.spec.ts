@@ -44,4 +44,16 @@ describe('xcm versioned types', (): void => {
       expect(vr.isV5).toBe(false);
     });
   });
+
+  describe('NetworkIdV5', (): void => {
+    // Westend, Rococo & Wococo (4, 5, 6) do not exist in V5, the rest kept their indexes
+    it('has the same indexes as the runtime', (): void => {
+      expect(registry.createType('NetworkIdV5', 'Polkadot').toHex()).toEqual('0x02');
+      expect(registry.createType('NetworkIdV5', 'Kusama').toHex()).toEqual('0x03');
+      expect(registry.createType('NetworkIdV5', { Ethereum: { chainId: 1 } }).toHex()).toEqual('0x0704');
+      expect(registry.createType('NetworkIdV5', 'BitcoinCore').toHex()).toEqual('0x08');
+      expect(registry.createType('NetworkIdV5', 'BitcoinCash').toHex()).toEqual('0x09');
+      expect(registry.createType('NetworkIdV5', 'PolkadotBulletin').toHex()).toEqual('0x0a');
+    });
+  });
 });
