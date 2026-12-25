@@ -1,5 +1,5 @@
     3512	Jaco                          	Bump deps (#5785)
-     179	Tarik Gul                     	fix(api): keep the metadata version on runtime upgrades (#6297)
+     180	Tarik Gul                     	fix(types): correct NetworkIdV5 indexes and assetId hex decoding (#6298)
       83	Amaury Martiny                	StatementKind: Regular and Saft (#2303)
       58	Valentin Fernandez            	16.4.9 (#6217)
       37	Keith Ingram                  	Update contract types and rpc (#4541)
