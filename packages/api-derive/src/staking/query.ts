@@ -12,6 +12,9 @@ import { combineLatest, map, of, switchMap } from 'rxjs';
 
 import { firstMemo, memo } from '../util/index.js';
 
+// The eras of which every page is paid (-1 for any other era), and the paid pages of those that are only paid in part
+type ClaimedRewards = [eras: number[], pages: Record<string, u32[]>];
+
 // handle compatibility between generations of structures
 function rewardDestinationCompat (rewardDestination: PalletStakingRewardDestination | Option<PalletStakingRewardDestination>): PalletStakingRewardDestination | null {
   // We ensure the type is an Option by checking if isSome is a boolean. When isSome doesn't exist it will always return undefined.
@@ -24,7 +27,7 @@ function filterClaimedRewards (api: DeriveApi, cl: number[]): Vec<u32> {
   return api.registry.createType('Vec<u32>', cl.filter((c) => c !== -1));
 }
 
-function filterRewards (stashIds: AccountId[], eras: number[], claimedRewards: [StorageKey<[u32, AccountId]>, Vec<u32>][], stakersOverview: [StorageKey<[u32, AccountId]>, Option<SpStakingPagedExposureMetadata>][]): number[][] {
+function filterRewards (stashIds: AccountId[], eras: number[], claimedRewards: [StorageKey<[u32, AccountId]>, Vec<u32>][], stakersOverview: [StorageKey<[u32, AccountId]>, Option<SpStakingPagedExposureMetadata>][]): ClaimedRewards[] {
   const claimedData: Record<string, Map<number, u32[]>> = {};
   const overviewData: Record<string, Map<number, u32>> = {};
   const ids = stashIds.map((i) => i.toString());
@@ -57,29 +60,35 @@ function filterRewards (stashIds: AccountId[], eras: number[], claimedRewards: [
     }
   });
 
-  return stashIds.map((id) => {
+  return stashIds.map((id): ClaimedRewards => {
     const rewardsPerEra = claimedData[id.toString()];
     const overviewPerEra = overviewData[id.toString()];
-
-    return eras.map((era) => {
+    const paidPages: Record<string, u32[]> = {};
+    const paidEras = eras.map((era) => {
       if (rewardsPerEra && rewardsPerEra.has(era) && overviewPerEra && overviewPerEra.has(era)) {
         const rewards = rewardsPerEra.get(era) as unknown as u32[];
         const pageCount = overviewPerEra.get(era) as unknown as u32;
 
-        return rewards.length === pageCount.toNumber()
-          ? era
-          : -1;
+        // the chain pays a validator without nominators, which has no page, as if it had one
+        if (rewards.length === (pageCount.toNumber() || 1)) {
+          return era;
+        }
+
+        paidPages[era] = rewards;
       }
 
       return -1;
     });
+
+    return [paidEras, paidPages];
   });
 }
 
-function parseDetails (api: DeriveApi, stashId: AccountId, controllerIdOpt: Option<AccountId> | null, nominatorsOpt: Option<PalletStakingNominations>, rewardDestinationOpts: Option<PalletStakingRewardDestination> | PalletStakingRewardDestination, validatorPrefs: PalletStakingValidatorPrefs, exposure: Option<SpStakingExposurePage>, stakingLedgerOpt: Option<PalletStakingStakingLedger>, exposureMeta: Option<SpStakingPagedExposureMetadata>, claimedRewards: number[], exposureEraStakers: SpStakingExposure, era: EraIndex): DeriveStakingQuery {
+function parseDetails (api: DeriveApi, stashId: AccountId, controllerIdOpt: Option<AccountId> | null, nominatorsOpt: Option<PalletStakingNominations>, rewardDestinationOpts: Option<PalletStakingRewardDestination> | PalletStakingRewardDestination, validatorPrefs: PalletStakingValidatorPrefs, exposure: Option<SpStakingExposurePage>, stakingLedgerOpt: Option<PalletStakingStakingLedger>, exposureMeta: Option<SpStakingPagedExposureMetadata>, [claimedRewards, claimedRewardsPages]: ClaimedRewards, exposureEraStakers: SpStakingExposure, era: EraIndex): DeriveStakingQuery {
   return {
     accountId: stashId,
     claimedRewardsEras: filterClaimedRewards(api, claimedRewards),
+    claimedRewardsPages,
     controllerId: controllerIdOpt?.unwrapOr(null) || null,
     era,
     exposureEraStakers,
@@ -118,7 +127,7 @@ function getLedgers (api: DeriveApi, optIds: (Option<AccountId> | null)[], { wit
   );
 }
 
-function getStashInfo (api: DeriveApi, stashIds: AccountId[], activeEra: EraIndex, exposureEra: EraIndex, { withClaimedRewardsEras, withController, withDestination, withExposure, withExposureErasStakersLegacy, withExposureMeta, withLedger, withNominations, withPrefs }: StakingQueryFlags, page: u32 | AnyNumber): Observable<[(Option<AccountId> | null)[], Option<PalletStakingNominations>[], Option<PalletStakingRewardDestination>[], PalletStakingValidatorPrefs[], Option<SpStakingExposurePage>[], Option<SpStakingPagedExposureMetadata>[], number[][], SpStakingExposure[]]> {
+function getStashInfo (api: DeriveApi, stashIds: AccountId[], activeEra: EraIndex, exposureEra: EraIndex, { withClaimedRewardsEras, withController, withDestination, withExposure, withExposureErasStakersLegacy, withExposureMeta, withLedger, withNominations, withPrefs }: StakingQueryFlags, page: u32 | AnyNumber): Observable<[(Option<AccountId> | null)[], Option<PalletStakingNominations>[], Option<PalletStakingRewardDestination>[], PalletStakingValidatorPrefs[], Option<SpStakingExposurePage>[], Option<SpStakingPagedExposureMetadata>[], ClaimedRewards[], SpStakingExposure[]]> {
   const emptyNoms = api.registry.createType<Option<PalletStakingNominations>>('Option<Nominations>');
   const emptyRewa = api.registry.createType<Option<PalletStakingRewardDestination>>('RewardDestination');
   const emptyExpoEraStakers = api.registry.createType<SpStakingExposure>('Exposure');
@@ -127,7 +136,7 @@ function getStashInfo (api: DeriveApi, stashIds: AccountId[], activeEra: EraInde
   // on construction. Therefore we just make an empty option.
   const emptyExpo = api.registry.createType<Option<SpStakingExposurePage>>('Option<Null>');
   const emptyExpoMeta = api.registry.createType<Option<SpStakingPagedExposureMetadata>>('Option<Null>');
-  const emptyClaimedRewards = [-1];
+  const emptyClaimedRewards: ClaimedRewards = [[-1], {}];
 
   const depth = Number(api.consts.staking.historyDepth.toNumber());
   const eras = new Array(depth).fill(0).map((_, idx) => {
@@ -173,11 +182,11 @@ function getStashInfo (api: DeriveApi, stashIds: AccountId[], activeEra: EraInde
 
 function getBatch (api: DeriveApi, activeEra: EraIndex, exposureEra: EraIndex, stashIds: AccountId[], flags: StakingQueryFlags, page: u32 | AnyNumber): Observable<DeriveStakingQuery[]> {
   return getStashInfo(api, stashIds, activeEra, exposureEra, flags, page).pipe(
-    switchMap(([controllerIdOpt, nominatorsOpt, rewardDestination, validatorPrefs, exposure, exposureMeta, claimedRewardsEras, exposureEraStakers]): Observable<DeriveStakingQuery[]> =>
+    switchMap(([controllerIdOpt, nominatorsOpt, rewardDestination, validatorPrefs, exposure, exposureMeta, claimedRewards, exposureEraStakers]): Observable<DeriveStakingQuery[]> =>
       getLedgers(api, controllerIdOpt, flags).pipe(
         map((stakingLedgerOpts) =>
           stashIds.map((stashId, index) =>
-            parseDetails(api, stashId, controllerIdOpt[index], nominatorsOpt[index], rewardDestination[index], validatorPrefs[index], exposure[index], stakingLedgerOpts[index], exposureMeta[index], claimedRewardsEras[index], exposureEraStakers[index], exposureEra)
+            parseDetails(api, stashId, controllerIdOpt[index], nominatorsOpt[index], rewardDestination[index], validatorPrefs[index], exposure[index], stakingLedgerOpts[index], exposureMeta[index], claimedRewards[index], exposureEraStakers[index], exposureEra)
           )
         )
       )
