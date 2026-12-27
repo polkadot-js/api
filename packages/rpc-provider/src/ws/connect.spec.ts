@@ -105,6 +105,47 @@ describe('onConnect', (): void => {
     expect(provider.isConnected).toBe(true);
   });
 
+  it('Connects to the second endpoint when the first fails without a close event', async () => {
+    const { dispatchEvent } = WebSocket.prototype;
+    const closes: (() => boolean)[] = [];
+
+    // the native WebSocket in Node.js 22 only emits error when it fails to connect
+    WebSocket.prototype.dispatchEvent = function (event: Event): boolean {
+      const dispatch = () => dispatchEvent.call(this, event);
+
+      return event.type === 'close' && this.url.includes('unreachable')
+        ? !!closes.push(dispatch)
+        : dispatch();
+    };
+
+    try {
+      provider = new WsProvider(['ws://localhost-unreachable-connect.spec.ts:9956', TEST_WS_URL], 1);
+
+      await sleep();
+
+      expect(mocks[0].server.clients()).toHaveLength(1);
+      expect(provider.isConnected).toBe(true);
+    } finally {
+      WebSocket.prototype.dispatchEvent = dispatchEvent;
+
+      // a late close is ignored, without it the provider never stops on failure
+      closes.forEach((dispatch) => dispatch());
+    }
+  });
+
+  it('Handles a failed connection once when both error and close are emitted', async () => {
+    const events: string[] = [];
+
+    provider = new WsProvider('ws://localhost-unreachable-connect.spec.ts:9956', false);
+    provider.on('error', () => events.push('error'));
+    provider.on('disconnected', () => events.push('disconnected'));
+
+    await provider.connect();
+    await sleep();
+
+    expect(events).toEqual(['error', 'disconnected']);
+  });
+
   it('Connects to the second endpoint when the first is dropped', async () => {
     const endpoints: string[] = [TEST_WS_URL, 'ws://localhost-connect.spec.ts:9957'];
 

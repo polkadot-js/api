@@ -452,7 +452,7 @@ export class WsProvider implements ProviderInterface {
     this.#eventemitter.emit(type, ...args);
   };
 
-  #onSocketClose = (event: CloseEvent): void => {
+  #onSocketClose = (event: Pick<CloseEvent, 'code' | 'reason'>): void => {
     const error = new Error(`disconnected from ${this.endpoint}: ${event.code}:: ${event.reason || getWSErrorString(event.code)}`);
 
     if (this.#autoConnectMs > 0) {
@@ -498,8 +498,26 @@ export class WsProvider implements ProviderInterface {
   };
 
   #onSocketError = (error: Event): void => {
+    // an error before the connection is open means that it failed to connect
+    const failed = this.#isConnected
+      ? null
+      : this.#websocket;
+
+    if (failed) {
+      // In Node.js 22 a close() while connecting emits another error, don't
+      // get back here when the error listeners call disconnect()
+      failed.onerror = null;
+    }
+
     l.debug(() => ['socket error', error]);
     this.#emit('error', error);
+
+    // The native WebSocket in Node.js 22 does not emit close when it fails to
+    // connect, so handle it here. This also clears the handlers on the socket,
+    // so a close that is still emitted is not handled twice
+    if (failed && failed === this.#websocket) {
+      this.#onSocketClose({ code: 1006, reason: '' });
+    }
   };
 
   #onSocketMessage = (message: MessageEvent<string>): void => {
