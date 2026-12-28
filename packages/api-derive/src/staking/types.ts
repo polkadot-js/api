@@ -60,6 +60,8 @@ export type DeriveEraValidatorExposure = Record<string, SpStakingExposure>;
 
 export type DeriveEraValidatorExposurePaged = Record<string, SpStakingExposurePage | SpStakingExposure>;
 
+export type DeriveEraValidatorPages = Record<string, SpStakingExposurePage[]>;
+
 export interface DeriveEraExposure {
   era: EraIndex;
   nominators: DeriveEraNominatorExposure;
@@ -69,6 +71,8 @@ export interface DeriveEraExposure {
 export interface DeriveEraExposurePaged {
   era: EraIndex;
   nominators: DeriveEraNominatorExposure;
+  // The pages as stored, by page number - validators has them joined, only set on chains with paged exposure
+  pages?: DeriveEraValidatorPages;
   validators: DeriveEraValidatorExposurePaged;
 }
 
@@ -77,6 +81,8 @@ export interface DeriveStakerExposure {
   isEmpty: boolean;
   isValidator: boolean;
   nominating: DeriveEraExposureNominating[];
+  // As on DeriveEraExposurePaged, for the validators below
+  pages?: DeriveEraValidatorPages;
   validators: DeriveEraValidatorExposurePaged;
 }
 
@@ -130,6 +136,8 @@ export interface DeriveStakingStash {
   stashId: AccountId;
   validatorPrefs: PalletStakingValidatorPrefs;
   claimedRewardsEras: Vec<u32>
+  // The pages paid so far, by era, for the eras that are only paid in part
+  claimedRewardsPages?: Record<string, u32[]>;
 }
 
 export interface DeriveStakingQuery extends DeriveStakingStash {

@@ -7,7 +7,7 @@ import type { AccountId, EraIndex } from '@polkadot/types/interfaces';
 import type { PalletStakingStakingLedger, SpStakingExposure, SpStakingExposurePage } from '@polkadot/types/lookup';
 import type { BN } from '@polkadot/util';
 import type { DeriveApi, DeriveEraPoints, DeriveEraPrefs, DeriveEraRewards, DeriveEraValPoints, DeriveEraValPrefs, DeriveStakerExposure, DeriveStakerReward, DeriveStakerRewardValidator } from '../types.js';
-import type { DeriveStakingQuery } from './types.js';
+import type { DeriveEraValidatorPages, DeriveStakingQuery } from './types.js';
 
 import { combineLatest, map, of, switchMap } from 'rxjs';
 
@@ -33,8 +33,25 @@ function extractCompatRewards (claimedRewardsEras: Vec<u32>, ledger?: PalletStak
   return (claimedRewardsEras.toArray() || []).concat(ledgerClaimedRewards(ledger));
 }
 
-function parseRewards (api: DeriveApi, stashId: AccountId, [erasPoints, erasPrefs, erasRewards]: ErasResult, exposures: DeriveStakerExposure[], claimedRewardsEras: Vec<u32>): DeriveStakerReward[] {
-  return exposures.map(({ era, isEmpty, isValidator, nominating, validators: eraValidators }): DeriveStakerReward => {
+// What a validator still gets from its unpaid pages. Each page pays a part of the commission, by
+// the stake of the page. pallet-staking pays the reward on the own stake with the first page,
+// pallet-staking-async (the one with the incentive budget) splits it like the commission.
+function unpaidValidatorReward (api: DeriveApi, ownReward: BN, commission: BN, { own, total }: SpStakingExposure, pages: SpStakingExposurePage[], paidPages: u32[]): BN {
+  const paid = paidPages.map((p) => p.toNumber());
+  const isFirstPaid = paid.includes(0);
+  // the own stake counts for the first page
+  const unpaidStake = pages.reduce<BN>((all, { pageTotal }, page) =>
+    paid.includes(page)
+      ? all
+      : all.add(pageTotal.unwrap()), isFirstPaid ? BN_ZERO : own.unwrap());
+
+  return api.query.staking['erasValidatorIncentiveBudget']
+    ? ownReward.add(commission).mul(unpaidStake).div(total.unwrap())
+    : commission.mul(unpaidStake).div(total.unwrap()).add(isFirstPaid ? BN_ZERO : ownReward);
+}
+
+function parseRewards (api: DeriveApi, stashId: AccountId, [erasPoints, erasPrefs, erasRewards]: ErasResult, exposures: DeriveStakerExposure[], claimedRewardsEras: Vec<u32>, claimedRewardsPages?: Record<string, u32[]>): DeriveStakerReward[] {
+  return exposures.map(({ era, isEmpty, isValidator, nominating, pages, validators: eraValidators }): DeriveStakerReward => {
     const { eraPoints, validators: allValPoints } = erasPoints.find((p) => p.era.eq(era)) || { eraPoints: BN_ZERO, validators: {} as DeriveEraValPoints };
     const { eraReward } = erasRewards.find((r) => r.era.eq(era)) || { eraReward: api.registry.createType('Balance') };
     const { validators: allValPrefs } = erasPrefs.find((p) => p.era.eq(era)) || { validators: {} as DeriveEraValPrefs };
@@ -69,14 +86,22 @@ function parseRewards (api: DeriveApi, stashId: AccountId, [erasPoints, erasPref
               : BN_ZERO;
           }
         } else {
-          const stakerExp = exposure.others.find(({ who }) => who.eq(stakerId));
+          const stakerExp = exposure.others.find(({ who }) => who.eq(stashId));
 
           staked = stakerExp
             ? stakerExp.value.unwrap()
             : BN_ZERO;
         }
 
-        value = avail.sub(valCut).imul(staked).div(expTotal).iadd(validatorId === stakerId ? valCut : BN_ZERO);
+        value = avail.sub(valCut).imul(staked).div(expTotal);
+
+        if (validatorId === stakerId) {
+          const paidPages = claimedRewardsPages?.[era.toString()];
+
+          value = paidPages && pages
+            ? unpaidValidatorReward(api, value, valCut, exposure as SpStakingExposure, pages[validatorId], paidPages)
+            : value.iadd(valCut);
+        }
       }
 
       validators[validatorId] = {
@@ -99,12 +124,12 @@ function parseRewards (api: DeriveApi, stashId: AccountId, [erasPoints, erasPref
   });
 }
 
-function allUniqValidators (rewards: DeriveStakerReward[][]): [string[], string[][]] {
-  return rewards.reduce(([all, perStash]: [string[], string[][]], rewards) => {
+function allUniqValidators (exposures: DeriveStakerExposure[][]): [string[], string[][]] {
+  return exposures.reduce(([all, perStash]: [string[], string[][]], exposures) => {
     const uniq: string[] = [];
 
     perStash.push(uniq);
-    rewards.forEach(({ validators }) =>
+    exposures.forEach(({ validators }) =>
       Object.keys(validators).forEach((validatorId): void => {
         if (!uniq.includes(validatorId)) {
           uniq.push(validatorId);
@@ -120,7 +145,7 @@ function allUniqValidators (rewards: DeriveStakerReward[][]): [string[], string[
   }, [[], []]);
 }
 
-function removeClaimed (validators: string[], queryValidators: DeriveStakingQuery[], reward: DeriveStakerReward): void {
+function removeClaimed (validators: string[], queryValidators: DeriveStakingQuery[], reward: DeriveStakerReward, stashId: AccountId, pages?: DeriveEraValidatorPages): void {
   const rm: string[] = [];
 
   Object.keys(reward.validators).forEach((validatorId): void => {
@@ -132,8 +157,12 @@ function removeClaimed (validators: string[], queryValidators: DeriveStakingQuer
       // claimedRewardsEras reflects - fall back to the ledger for pre-paged-rewards chains
       const isEraPaid = info.claimedRewardsEras?.toArray().some((e) => reward.era?.eq(e)) ||
         ledgerClaimedRewards(info.stakingLedger).some((e) => reward.era?.eq(e));
+      // a nominator is done with the era once the page it is on has been paid out
+      const isPagePaid = info.claimedRewardsPages?.[reward.era.toString()]?.some((page) =>
+        pages?.[validatorId]?.[page.toNumber()]?.others.some(({ who }) => who.eq(stashId))
+      );
 
-      if (isEraPaid) {
+      if (isEraPaid || isPagePaid) {
         rm.push(validatorId);
       }
     }
@@ -144,7 +173,7 @@ function removeClaimed (validators: string[], queryValidators: DeriveStakingQuer
   });
 }
 
-function filterRewards (eras: EraIndex[], valInfo: [string, DeriveStakingQuery][], { claimedRewardsEras, rewards, stakingLedger }: { rewards: DeriveStakerReward[]; stakingLedger: PalletStakingStakingLedger, claimedRewardsEras: Vec<u32> }): DeriveStakerReward[] {
+function filterRewards (eras: EraIndex[], valInfo: [string, DeriveStakingQuery][], { claimedRewardsEras, exposures, rewards, stakingLedger, stashId }: { rewards: DeriveStakerReward[]; stakingLedger: PalletStakingStakingLedger, claimedRewardsEras: Vec<u32>, exposures: DeriveStakerExposure[], stashId: AccountId }): DeriveStakerReward[] {
   const filter = eras.filter((e) => !extractCompatRewards(claimedRewardsEras, stakingLedger).some((s) => s?.eq(e)));
   const validators = valInfo.map(([v]) => v);
   const queryValidators = valInfo.map(([, q]) => q);
@@ -156,7 +185,7 @@ function filterRewards (eras: EraIndex[], valInfo: [string, DeriveStakingQuery][
         return false;
       }
 
-      removeClaimed(validators, queryValidators, reward);
+      removeClaimed(validators, queryValidators, reward, stashId, exposures.find(({ era }) => era.eq(reward.era))?.pages);
 
       return true;
     })
@@ -186,44 +215,40 @@ export function _stakerRewards (instanceId: string, api: DeriveApi): (accountIds
     // Ensures that when number or string types are passed in they are sanitized
     // Ref: https://github.com/polkadot-js/api/issues/5910
     const sanitizedEras: EraIndex[] = eras.map((e) => typeof e === 'number' || typeof e === 'string' ? api.registry.createType('u32', e) : e);
+    const stakerIds = accountIds.map((a) => api.registry.createType('AccountId', a).toString());
 
     return combineLatest([
-      api.derive.staking.queryMulti(accountIds, { withClaimedRewardsEras: true, withLedger: true }),
       api.derive.staking._stakerExposures(accountIds, sanitizedEras, withActive),
       api.derive.staking._stakerRewardsEras(sanitizedEras, withActive)
     ]).pipe(
-      switchMap(([queries, exposures, erasResult]): Observable<DeriveStakerReward[][]> => {
-        const allRewards = queries.map(({ claimedRewardsEras, stakingLedger, stashId }, index): DeriveStakerReward[] =>
-          (!stashId || (!stakingLedger && !claimedRewardsEras))
-            ? []
-            : parseRewards(api, stashId, erasResult, exposures[index], claimedRewardsEras)
-        );
+      switchMap(([exposures, erasResult]): Observable<DeriveStakerReward[][]> => {
+        const [allValidators, stashValidators] = allUniqValidators(exposures);
+        // one read with one record for each account, so all claims are of the same state
+        const queryIds = [...new Set(withActive ? stakerIds : [...stakerIds, ...allValidators])];
 
-        if (withActive) {
-          return of(allRewards);
-        }
+        return api.derive.staking.queryMulti(queryIds, { withClaimedRewardsEras: true, withLedger: true }).pipe(
+          map((allQueries): DeriveStakerReward[][] => {
+            const queries = Object.fromEntries(allQueries.map((q) => [q.accountId.toString(), q]));
 
-        const [allValidators, stashValidators] = allUniqValidators(allRewards);
+            return stakerIds.map((stakerId, index): DeriveStakerReward[] => {
+              const { claimedRewardsEras, claimedRewardsPages, stakingLedger, stashId } = queries[stakerId];
 
-        return api.derive.staking.queryMulti(allValidators, { withClaimedRewardsEras: true, withLedger: true }).pipe(
-          map((queriedVals): DeriveStakerReward[][] =>
-            queries.map(({ claimedRewardsEras, stakingLedger }, index): DeriveStakerReward[] =>
-              filterRewards(
-                eras,
-                stashValidators[index]
-                  .map((validatorId): [string, DeriveStakingQuery | undefined] => [
-                    validatorId,
-                    queriedVals.find((q) => q.accountId.eq(validatorId))
-                  ])
-                  .filter((v): v is [string, DeriveStakingQuery] => !!v[1]),
-                {
-                  claimedRewardsEras,
-                  rewards: allRewards[index],
-                  stakingLedger
-                }
-              )
-            )
-          )
+              if (!stashId || (!stakingLedger && !claimedRewardsEras)) {
+                return [];
+              }
+
+              // withActive lists the paid eras too, so there the amounts are those of the whole era
+              const rewards = parseRewards(api, stashId, erasResult, exposures[index], claimedRewardsEras, withActive ? undefined : claimedRewardsPages);
+
+              return withActive
+                ? rewards
+                : filterRewards(
+                  eras,
+                  stashValidators[index].map((v): [string, DeriveStakingQuery] => [v, queries[v]]),
+                  { claimedRewardsEras, exposures: exposures[index], rewards, stakingLedger, stashId }
+                );
+            });
+          })
         );
       })
     );

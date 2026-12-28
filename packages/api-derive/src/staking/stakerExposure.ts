@@ -17,7 +17,7 @@ export function _stakerExposures (instanceId: string, api: DeriveApi): (accountI
     return api.derive.staking._erasExposure(eras, withActive).pipe(
       map((exposures): DeriveStakerExposure[][] =>
         stakerIds.map((stakerId) =>
-          exposures.map(({ era, nominators: allNominators, validators: allValidators }): DeriveStakerExposure => {
+          exposures.map(({ era, nominators: allNominators, pages: allPages, validators: allValidators }): DeriveStakerExposure => {
             const isValidator = !!allValidators[stakerId];
             const validators: DeriveEraValidatorExposurePaged = {};
             const nominating = allNominators[stakerId] || [];
@@ -30,7 +30,10 @@ export function _stakerExposures (instanceId: string, api: DeriveApi): (accountI
               });
             }
 
-            return { era, isEmpty: !Object.keys(validators).length, isValidator, nominating, validators };
+            const validatorIds = Object.keys(validators);
+            const pages = allPages && Object.fromEntries(validatorIds.map((v) => [v, allPages[v]]));
+
+            return { era, isEmpty: !validatorIds.length, isValidator, nominating, pages, validators };
           })
         )
       )

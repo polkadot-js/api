@@ -135,4 +135,46 @@ describe('staking queryMulti', () => {
     // THEN that claim is still within the window
     expect(info.claimedRewardsEras.toJSON()).toEqual([claimedEra]);
   });
+
+  it('tells the eras that are paid from those that are only paid in part', async () => {
+    // GIVEN three eras: both of two pages paid, one of two pages paid, and a validator without
+    // nominators, which has no page and is paid as if it had one
+    const [bothPages, onePage, noPage] = [ACTIVE_ERA - 1, ACTIVE_ERA - 2, ACTIVE_ERA - 3];
+    const overview = (pageCount: number) => api.registry.createType('Option<SpStakingPagedExposureMetadata>', { own: 10001, pageCount, total: 1431324 });
+    const mock = {
+      consts: { staking: { historyDepth: api.registry.createType('u32', 84) } },
+      derive: {
+        session: {
+          indexes: () => of({ activeEra: eraIndex(ACTIVE_ERA), currentEra: eraIndex(PLANNED_ERA) })
+        }
+      },
+      query: {
+        staking: {
+          claimedRewards: {
+            entries: () => of([
+              [storageKey(bothPages), api.registry.createType('Vec<u32>', [1, 0])],
+              [storageKey(onePage), api.registry.createType('Vec<u32>', [1])],
+              [storageKey(noPage), api.registry.createType('Vec<u32>', [0])]
+            ])
+          },
+          erasStakersOverview: {
+            entries: () => of([
+              [storageKey(bothPages), overview(2)],
+              [storageKey(onePage), overview(2)],
+              [storageKey(noPage), overview(0)]
+            ])
+          }
+        }
+      },
+      registry: api.registry
+    } as unknown as DeriveApi;
+
+    // WHEN the claims are requested
+    const [info] = await firstValueFrom(queryMulti('', mock)([STASH], { withClaimedRewardsEras: true }));
+
+    // THEN the partly paid era is not among the paid ones, and has the page that is paid
+    expect(info.claimedRewardsEras.toJSON()).toEqual([bothPages, noPage]);
+    expect(Object.keys(info.claimedRewardsPages || {})).toEqual([`${onePage}`]);
+    expect(info.claimedRewardsPages?.[onePage].map((page) => page.toNumber())).toEqual([1]);
+  });
 });

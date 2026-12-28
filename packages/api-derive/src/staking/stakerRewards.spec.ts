@@ -6,9 +6,12 @@
 import type { ApiPromise } from '@polkadot/api';
 import type { DeriveApi, DeriveEraExposureNominating, DeriveStakerReward } from '../types.js';
 
-import { firstValueFrom, of } from 'rxjs';
+import { BehaviorSubject, firstValueFrom, of } from 'rxjs';
 
 import { createApiWithAugmentations } from '../test/helpers.js';
+import { _eraExposure, _erasExposure } from './erasExposure.js';
+import { queryMulti } from './query.js';
+import { _stakerExposures } from './stakerExposure.js';
 import { _stakerRewards } from './stakerRewards.js';
 
 const NOMINATOR = '5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY';
@@ -130,4 +133,139 @@ describe('staking _stakerRewards', () => {
       });
     });
   }
+});
+
+// These run on storage, since the amounts depend on how the exposure and the claims are read
+describe('staking _stakerRewards amounts with paged exposure', () => {
+  const ALICE = NOMINATOR;
+  const BOB = PAID;
+  const VALIDATOR = OWED;
+
+  interface Staking {
+    commission?: number;
+    isAsync?: boolean;
+    own: number;
+    // the pages in the order that storage returns them
+    pages: [page: number, nominators: Record<string, number>][];
+    paid?: number[];
+    // the paid pages at the time of the other subscription, where they differ
+    paidBefore?: number[];
+    withActive?: boolean;
+  }
+
+  let api: ApiPromise;
+
+  beforeAll(() => {
+    api = createApiWithAugmentations();
+  });
+
+  // The value for Alice, Bob and the validator, null when the era is not listed. The validator
+  // has all the points of the era, for a reward of 1000.
+  async function amountsFor ({ commission = 0, isAsync = false, own, pages, paid = [], paidBefore = paid, withActive = false }: Staking): Promise<(number | null)[]> {
+    const era = api.registry.createType('EraIndex', ERA);
+    const validator = api.registry.createType('AccountId', VALIDATOR);
+    const sum = (nominators: Record<string, number>) => Object.values(nominators).reduce((all, value) => all + value, 0);
+    let claimed = paidBefore;
+    const mock = {
+      consts: { staking: { historyDepth: api.registry.createType('u32', 84) } },
+      derive: {
+        session: { indexes: () => new BehaviorSubject({ activeEra: api.registry.createType('EraIndex', ERA + 1) }) },
+        staking: {
+          _stakerRewardsEras: () => of([
+            [{ era, eraPoints: api.registry.createType('u32', 10), validators: { [VALIDATOR]: api.registry.createType('u32', 10) } }],
+            [{ era, validators: { [VALIDATOR]: { commission: api.registry.createType('Compact<Perbill>', commission * 10_000_000) } } }],
+            [{ era, eraReward: api.registry.createType('Balance', 1_000) }]
+          ])
+        }
+      },
+      query: {
+        staking: {
+          bonded: () => of(api.registry.createType('Option<AccountId>', null)),
+          claimedRewards: {
+            // storage has no entry before the first claim
+            entries: () => of(claimed.length ? [[{ args: [era, validator] }, api.registry.createType('Vec<u32>', claimed)]] : [])
+          },
+          erasStakersOverview: {
+            entries: () => of([[
+              { args: [era, validator] },
+              api.registry.createType('Option<SpStakingPagedExposureMetadata>', { own, pageCount: pages.length, total: pages.reduce((all, [, nominators]) => all + sum(nominators), own) })
+            ]])
+          },
+          erasStakersPaged: {
+            entries: () => of(pages.map(([page, nominators]) => [
+              { args: [era, validator, api.registry.createType('u32', page)] },
+              api.registry.createType('Option<SpStakingExposurePage>', { others: Object.entries(nominators).map(([who, value]) => ({ value, who })), pageTotal: sum(nominators) })
+            ]))
+          },
+          ...(isAsync
+            ? { erasValidatorIncentiveBudget: {} }
+            : {}
+          )
+        }
+      },
+      registry: api.registry
+    } as unknown as DeriveApi;
+
+    Object.assign(mock.derive.staking, {
+      _eraExposure: _eraExposure('', mock),
+      _erasExposure: _erasExposure('', mock),
+      _stakerExposures: _stakerExposures('', mock),
+      queryMulti: queryMulti('', mock)
+    });
+
+    // somebody else already follows the validator, and queryMulti shares the answer it has
+    const other = mock.derive.staking.queryMulti([VALIDATOR], { withClaimedRewardsEras: true, withLedger: true }).subscribe();
+
+    claimed = paid;
+
+    const rewards = await firstValueFrom(_stakerRewards('', mock)([ALICE, BOB, VALIDATOR], [era], withActive));
+
+    other.unsubscribe();
+
+    return rewards.map(([reward]) => reward?.validators[VALIDATOR]?.value.toNumber() ?? null);
+  }
+
+  it('shares the reward over every page, in whatever order storage returns them', async () => {
+    expect(await amountsFor({ own: 20, pages: [[0, { [ALICE]: 30 }], [1, { [BOB]: 50 }]] })).toEqual([300, 500, 200]);
+    expect(await amountsFor({ own: 20, pages: [[1, { [BOB]: 50 }], [0, { [ALICE]: 30 }]] })).toEqual([300, 500, 200]);
+  });
+
+  it('counts the own stake of a validator with one page', async () => {
+    expect(await amountsFor({ own: 20, pages: [[0, { [ALICE]: 30, [BOB]: 50 }]] })).toEqual([300, 500, 200]);
+  });
+
+  it('lists a validator without nominators until it is paid', async () => {
+    expect(await amountsFor({ own: 20, pages: [] })).toEqual([null, null, 1000]);
+    expect(await amountsFor({ own: 20, pages: [], paid: [0] })).toEqual([null, null, null]);
+  });
+
+  // A commission of 10% leaves 900, so 270 for Alice on page 0, 540 for Bob on page 1 and 90 + 100
+  // for the validator. Page 0 has 40% of the stake (own 10 and Alice 30), page 1 has 60%.
+  describe('when a part of the pages is paid', () => {
+    const staking: Staking = { commission: 10, own: 10, pages: [[1, { [BOB]: 60 }], [0, { [ALICE]: 30 }]] };
+
+    it('has the whole amounts while no page is paid, and none once all are', async () => {
+      expect(await amountsFor(staking)).toEqual([270, 540, 190]);
+      expect(await amountsFor({ ...staking, paid: [0, 1] })).toEqual([null, null, null]);
+    });
+
+    it('only has what is unpaid on pallet-staking, where page 0 pays all of the own stake', async () => {
+      expect(await amountsFor({ ...staking, paid: [0] })).toEqual([null, 540, 60]);
+      expect(await amountsFor({ ...staking, paid: [1] })).toEqual([270, null, 90 + 40]);
+    });
+
+    it('only has what is unpaid on pallet-staking-async, where every page pays its part', async () => {
+      expect(await amountsFor({ ...staking, isAsync: true, paid: [0] })).toEqual([null, 540, 114]);
+      expect(await amountsFor({ ...staking, isAsync: true, paid: [1] })).toEqual([270, null, 76]);
+    });
+
+    it('does not use an older answer for the validator that another subscription holds', async () => {
+      expect(await amountsFor({ ...staking, paid: [0, 1], paidBefore: [] })).toEqual([null, null, null]);
+      expect(await amountsFor({ ...staking, paid: [0], paidBefore: [] })).toEqual([null, 540, 60]);
+    });
+
+    it('has the amounts of the whole era with the active era included', async () => {
+      expect(await amountsFor({ ...staking, paid: [0], withActive: true })).toEqual([270, 540, 190]);
+    });
+  });
 });
