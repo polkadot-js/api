@@ -487,6 +487,28 @@ export abstract class Init<ApiType extends ApiTypes> extends Decorate<ApiType> {
     this._unsubscribeUpdates();
   }
 
+  /**
+   * @internal Follows the supplied promise, but rejects when the provider runs out of retries
+   */
+  protected _orRetryError <T> (promise: Promise<T>): Promise<T> {
+    return new Promise((resolve, reject): void => {
+      const onError = (): void => {
+        const { retryError } = this._rpcCore.provider;
+
+        retryError && reject(retryError);
+      };
+
+      this.on('error', onError);
+      promise
+        .then(resolve, reject)
+        .finally(() => this.off('error', onError))
+        .catch(noop);
+
+      // the provider may have stopped before it was passed to the API
+      onError();
+    });
+  }
+
   async #onProviderConnect (): Promise<void> {
     this._isConnected.next(true);
     this.emit('connected');

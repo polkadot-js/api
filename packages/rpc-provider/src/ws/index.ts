@@ -3,7 +3,7 @@
 
 import type { Class } from '@polkadot/util/types';
 import type RpcError from '../coder/error.js';
-import type { EndpointStats, JsonRpcResponse, ProviderInterface, ProviderInterfaceCallback, ProviderInterfaceEmitCb, ProviderInterfaceEmitted, ProviderStats } from '../types.js';
+import type { EndpointStats, JsonRpcResponse, ProviderInterface, ProviderInterfaceCallback, ProviderInterfaceEmitCb, ProviderInterfaceEmitted, ProviderRetryOptions, ProviderStats } from '../types.js';
 
 import { EventEmitter } from 'eventemitter3';
 
@@ -41,6 +41,8 @@ const ALIASES: Record<string, string> = {
 };
 
 const RETRY_DELAY = 2_500;
+// setTimeout fires immediately when the delay is above this
+const RETRY_DELAY_MAX = 0x7fffffff;
 
 const DEFAULT_TIMEOUT_MS = 60 * 1000;
 const TIMEOUT_INTERVAL = 5_000;
@@ -91,6 +93,9 @@ export class WsProvider implements ProviderInterface {
   readonly #eventemitter: EventEmitter;
   readonly #handlers: Record<string, WsStateAwaiting> = {};
   readonly #isReadyPromise: Promise<WsProvider>;
+  readonly #maxDelay: number;
+  readonly #maxRetries: number;
+  readonly #retryOptions: ProviderRetryOptions | undefined;
   readonly #stats: ProviderStats;
   readonly #waitingForId: Record<string, JsonRpcResponse<unknown>> = {};
   readonly #cacheCapacity: number;
@@ -100,6 +105,9 @@ export class WsProvider implements ProviderInterface {
   #endpointIndex: number;
   #endpointStats: EndpointStats;
   #isConnected = false;
+  #retries = 0;
+  #retryError: Error | null = null;
+  #retryId: ReturnType<typeof setTimeout> | null = null;
   #subscriptions: Record<string, WsStateSubscription> = {};
   #timeoutId?: ReturnType<typeof setInterval> | null = null;
   #websocket: WebSocket | null;
@@ -107,13 +115,13 @@ export class WsProvider implements ProviderInterface {
 
   /**
    * @param {string | string[]} endpoint The endpoint url. Usually `ws://ip:9944` or `wss://ip:9944`, may provide an array of endpoint strings.
-   * @param {number | false} autoConnectMs Whether to connect automatically or not (default). Provided value is used as a delay between retries.
+   * @param {number | false | ProviderRetryOptions} autoConnect Whether to connect automatically (default) or not. A number is used as the delay between retries, an object can also set a backoff and a maximum number of retries.
    * @param {Record<string, string>} headers The headers provided to the underlying WebSocket
    * @param {number} [timeout] Custom timeout value used per request . Defaults to `DEFAULT_TIMEOUT_MS`
    * @param {number} [cacheCapacity] Custom size of the WsProvider LRUCache. Defaults to `DEFAULT_CAPACITY` (1024)
    * @param {number} [cacheTtl] Custom TTL of the WsProvider LRUCache. Determines how long an object can live in the cache. Defaults to DEFAULT_TTL` (30000)
    */
-  constructor (endpoint: string | string[] = defaults.WS_URL, autoConnectMs: number | false = RETRY_DELAY, headers: Record<string, string> = {}, timeout?: number, cacheCapacity?: number, cacheTtl?: number | null) {
+  constructor (endpoint: string | string[] = defaults.WS_URL, autoConnect: number | false | ProviderRetryOptions = RETRY_DELAY, headers: Record<string, string> = {}, timeout?: number, cacheCapacity?: number, cacheTtl?: number | null) {
     const endpoints = Array.isArray(endpoint)
       ? endpoint
       : [endpoint];
@@ -127,6 +135,20 @@ export class WsProvider implements ProviderInterface {
         throw new Error(`Endpoint should start with 'ws://', received '${endpoint}'`);
       }
     });
+
+    const retryOptions = autoConnect && typeof autoConnect === 'object'
+      ? autoConnect
+      : undefined;
+    const autoConnectMs = retryOptions
+      ? retryOptions.delay ?? RETRY_DELAY
+      : autoConnect as number | false;
+    const maxDelay = retryOptions?.maxDelay ?? (autoConnectMs || 0);
+    const maxRetries = retryOptions?.maxRetries ?? Infinity;
+
+    if (retryOptions && !(autoConnectMs && autoConnectMs > 0 && maxDelay >= autoConnectMs && maxRetries >= 0)) {
+      throw new Error('WsProvider retry options require delay > 0, maxDelay >= delay and maxRetries >= 0');
+    }
+
     const ttl = cacheTtl === undefined ? DEFAULT_TTL : cacheTtl;
 
     this.#callCache = new LRUCache(cacheCapacity === 0 ? 0 : cacheCapacity || DEFAULT_CAPACITY, ttl);
@@ -138,6 +160,9 @@ export class WsProvider implements ProviderInterface {
     this.#endpointIndex = -1;
     this.#endpoints = endpoints;
     this.#headers = headers;
+    this.#maxDelay = maxDelay;
+    this.#maxRetries = maxRetries;
+    this.#retryOptions = retryOptions;
     this.#websocket = null;
     this.#stats = {
       active: { requests: 0, subscriptions: 0 },
@@ -186,6 +211,13 @@ export class WsProvider implements ProviderInterface {
     return this.#isReadyPromise;
   }
 
+  /**
+   * @description The error when the provider ran out of retries and stopped connecting, `null` otherwise. A manual `connect()` starts again.
+   */
+  public get retryError (): Error | null {
+    return this.#retryError;
+  }
+
   public get endpoint (): string {
     return this.#endpoints[this.#endpointIndex];
   }
@@ -194,7 +226,7 @@ export class WsProvider implements ProviderInterface {
    * @description Returns a clone of the object
    */
   public clone (): WsProvider {
-    return new WsProvider(this.#endpoints);
+    return new WsProvider(this.#endpoints, this.#retryOptions);
   }
 
   protected selectEndpointIndex (endpoints: string[]): number {
@@ -231,6 +263,14 @@ export class WsProvider implements ProviderInterface {
         this.#websocket.onopen = this.#onSocketOpen;
       }
 
+      this.#clearRetry();
+
+      if (this.#retryError) {
+        // a manual connect after giving up, start again
+        this.#retries = 0;
+        this.#retryError = null;
+      }
+
       // timeout any handlers that have not had a response
       this.#timeoutId = setInterval(() => this.#timeoutHandlers(), TIMEOUT_INTERVAL);
     } catch (error) {
@@ -250,9 +290,7 @@ export class WsProvider implements ProviderInterface {
       try {
         await this.connect();
       } catch {
-        setTimeout((): void => {
-          this.connectWithRetry().catch(noop);
-        }, this.#autoConnectMs);
+        this.#scheduleRetry();
       }
     }
   }
@@ -264,6 +302,7 @@ export class WsProvider implements ProviderInterface {
   public async disconnect (): Promise<void> {
     // switch off autoConnect, we are in manual mode now
     this.#autoConnectMs = 0;
+    this.#clearRetry();
 
     try {
       if (this.#websocket) {
@@ -452,6 +491,45 @@ export class WsProvider implements ProviderInterface {
     this.#eventemitter.emit(type, ...args);
   };
 
+  #clearRetry = (): void => {
+    if (this.#retryId) {
+      clearTimeout(this.#retryId);
+      this.#retryId = null;
+    }
+  };
+
+  #scheduleRetry = (): void => {
+    this.#clearRetry();
+
+    // nothing to do in manual mode, or when there already is a connection (attempt)
+    if (this.#autoConnectMs <= 0 || this.#websocket) {
+      return;
+    }
+
+    if (this.#retries >= this.#maxRetries) {
+      this.#retryError = new Error(`Unable to connect, stopped after ${this.#retries} retries`);
+
+      l.error(this.#retryError.message);
+      this.#emit('error', this.#retryError);
+
+      return;
+    }
+
+    let delay = this.#autoConnectMs;
+
+    if (this.#maxDelay > delay) {
+      // only increase once all endpoints have been tried, with up to 20% taken
+      // off so that clients don't all reconnect at the same time
+      delay = Math.min(this.#maxDelay, delay * (2 ** Math.floor(this.#retries / this.#endpoints.length))) * (1 - (Math.random() * 0.2));
+    }
+
+    this.#retries++;
+    this.#retryId = setTimeout((): void => {
+      this.#retryId = null;
+      this.connectWithRetry().catch(noop);
+    }, Math.min(delay, RETRY_DELAY_MAX));
+  };
+
   #onSocketClose = (event: Pick<CloseEvent, 'code' | 'reason'>): void => {
     const error = new Error(`disconnected from ${this.endpoint}: ${event.code}:: ${event.reason || getWSErrorString(event.code)}`);
 
@@ -489,12 +567,7 @@ export class WsProvider implements ProviderInterface {
     this.#endpointStats = defaultEndpointStats();
 
     this.#emit('disconnected');
-
-    if (this.#autoConnectMs > 0) {
-      setTimeout((): void => {
-        this.connectWithRetry().catch(noop);
-      }, this.#autoConnectMs);
-    }
+    this.#scheduleRetry();
   };
 
   #onSocketError = (error: Event): void => {
@@ -616,6 +689,7 @@ export class WsProvider implements ProviderInterface {
     l.debug(() => ['connected to', this.endpoint]);
 
     this.#isConnected = true;
+    this.#retries = 0;
 
     this.#resubscribe();
 

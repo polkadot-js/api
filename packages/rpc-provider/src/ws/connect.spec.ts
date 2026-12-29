@@ -205,4 +205,103 @@ describe('onConnect', (): void => {
       }
     }
   });
+
+  describe('retry options', (): void => {
+    const UNREACHABLE = 'ws://localhost-unreachable-connect.spec.ts:9956';
+
+    it('Stops after maxRetries, and starts again with connect()', async () => {
+      const errors: unknown[] = [];
+      let attempts = 0;
+
+      provider = new WsProvider(UNREACHABLE, { delay: 1, maxRetries: 2 });
+      provider.on('error', (error) => errors.push(error));
+      provider.on('disconnected', () => attempts++);
+
+      await sleep();
+
+      expect(attempts).toBe(3);
+      expect(provider.retryError?.message).toMatch(/stopped after 2 retries/);
+      expect(errors.at(-1)).toBe(provider.retryError);
+
+      await provider.connect();
+
+      expect(provider.retryError).toBe(null);
+
+      await sleep();
+
+      expect(attempts).toBe(6);
+      expect(provider.retryError).not.toBe(null);
+    });
+
+    it('Starts counting again after a connection', async () => {
+      // each round fails on the first endpoint and connects to the second
+      provider = new WsProvider([UNREACHABLE, TEST_WS_URL], { delay: 1, maxRetries: 2 });
+
+      for (let i = 0; i < 3; i++) {
+        await sleep();
+
+        expect(provider.isConnected).toBe(true);
+
+        mocks[0].server.clients()[0].close();
+      }
+
+      await sleep();
+
+      expect(provider.isConnected).toBe(true);
+    });
+
+    it('Cancels the waiting retry on a manual connect()', async () => {
+      provider = new WsProvider([UNREACHABLE, TEST_WS_URL], { delay: 50, maxRetries: 1 });
+
+      await sleep(25);
+      await provider.connect();
+      await sleep(250);
+
+      expect(provider.isConnected).toBe(true);
+      expect(provider.retryError).toBe(null);
+    });
+
+    it('Increases the delay up to maxDelay once all endpoints have failed', async () => {
+      const { random } = Math;
+      const { setTimeout: origSetTimeout } = globalThis;
+      const delays: number[] = [];
+
+      Math.random = () => 0;
+      globalThis.setTimeout = ((fn: () => void, ms?: number, ...args: []) => {
+        // only the retries use these delays, run them immediately
+        const isRetry = !!ms && ms >= 1_000;
+
+        isRetry && delays.push(ms);
+
+        return origSetTimeout(fn, isRetry ? 1 : ms, ...args);
+      }) as typeof setTimeout;
+
+      try {
+        provider = new WsProvider([UNREACHABLE, UNREACHABLE], { delay: 1_000, maxDelay: 5_000, maxRetries: 8 });
+
+        await sleep(200);
+      } finally {
+        Math.random = random;
+        globalThis.setTimeout = origSetTimeout;
+      }
+
+      expect(delays).toEqual([1_000, 1_000, 2_000, 2_000, 4_000, 4_000, 5_000, 5_000]);
+    });
+
+    it('Keeps the options on clone()', async () => {
+      const original = new WsProvider(UNREACHABLE, { delay: 1, maxRetries: 0 });
+
+      provider = original.clone();
+
+      await sleep();
+
+      expect(provider.retryError?.message).toMatch(/stopped after 0 retries/);
+    });
+
+    it('Throws on invalid options', () => {
+      [{ delay: 0 }, { delay: 10, maxDelay: 5 }, { maxRetries: -1 }, { maxRetries: NaN }].forEach((options) =>
+        expect(() => new WsProvider(UNREACHABLE, options)).toThrow(/retry options/)
+      );
+    });
+  });
 });

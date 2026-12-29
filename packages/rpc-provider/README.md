@@ -28,6 +28,19 @@ const version = await provider.send('client_version', []);
 console.log('client version', version);
 ```
 
+By default the WebSocket provider retries forever, with a fixed delay. To slow down and stop at some point, pass the retry options -
+
+```javascript
+import { WsProvider } from '@polkadot/rpc-provider';
+
+// start with 2.5s between retries, double it up to 30s, stop after 10 retries
+const provider = new WsProvider('ws://127.0.0.1:9944', { delay: 2_500, maxDelay: 30_000, maxRetries: 10 });
+```
+
+Each endpoint tried counts as one retry, and the count starts over once connected.
+
+When it stops, an `error` is emitted and `provider.retryError` is set. Use `provider.connect()` to start again. A pending `ApiPromise.create({ provider })` rejects, use a new provider when calling it again.
+
 HTTP Initialization -
 
 ```javascript
