@@ -6,8 +6,11 @@
 import type { HexString } from '@polkadot/util/types';
 import type { SubmittableExtrinsic } from '../types/index.js';
 
+import { firstValueFrom } from 'rxjs';
+
 import { createPair } from '@polkadot/keyring/pair';
 import { createTestKeyring } from '@polkadot/keyring/testing';
+import { WsProvider } from '@polkadot/rpc-provider';
 import { MockProvider } from '@polkadot/rpc-provider/mock';
 import { TypeRegistry } from '@polkadot/types';
 import metadataV14 from '@polkadot/types-support/metadata/v14/substrate-hex';
@@ -15,6 +18,7 @@ import metadataV16 from '@polkadot/types-support/metadata/v16/substrate-hex';
 import { hexToU8a } from '@polkadot/util';
 import { blake2AsHex } from '@polkadot/util-crypto';
 
+import { ApiRx } from '../rx/index.js';
 import { SingleAccountSigner } from '../test/index.js';
 import { ApiPromise } from './index.js';
 
@@ -110,6 +114,41 @@ describe('ApiPromise', (): void => {
       } catch {
         // Pass
       }
+    });
+  });
+
+  describe('provider retries', (): void => {
+    // nothing listens on this port
+    const createProvider = () => new WsProvider('ws://127.0.0.1:1', { delay: 1, maxRetries: 2 });
+
+    // fails instead of waiting forever when create() stays pending
+    const orTimeout = <T> (promise: Promise<T>) => Promise.race([
+      promise,
+      new Promise<never>((_resolve, reject) => setTimeout(() => reject(new Error('create() is still pending')), 2_000).unref())
+    ]);
+
+    it('rejects create() when the provider runs out of retries', async (): Promise<void> => {
+      await expect(
+        orTimeout(ApiPromise.create({ provider: createProvider() }))
+      ).rejects.toThrow(/stopped after 2 retries/);
+      await expect(
+        orTimeout(firstValueFrom(ApiRx.create({ provider: createProvider() })))
+      ).rejects.toThrow(/stopped after 2 retries/);
+    });
+
+    it('rejects create() when the provider has already stopped', async (): Promise<void> => {
+      const provider = createProvider();
+
+      await new Promise<void>((resolve) => {
+        provider.on('error', () => provider.retryError && resolve());
+      });
+
+      await expect(
+        orTimeout(ApiPromise.create({ provider }))
+      ).rejects.toThrow(/stopped after 2 retries/);
+      await expect(
+        orTimeout(ApiPromise.create({ provider, throwOnConnect: true }))
+      ).rejects.toThrow(/stopped after 2 retries/);
     });
   });
 

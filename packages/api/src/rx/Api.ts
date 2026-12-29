@@ -4,9 +4,9 @@
 import type { Observable } from 'rxjs';
 import type { ApiOptions } from '../types/index.js';
 
-import { from } from 'rxjs';
+import { firstValueFrom, from } from 'rxjs';
 
-import { objectSpread } from '@polkadot/util';
+import { noop, objectSpread } from '@polkadot/util';
 
 import { ApiBase } from '../base/index.js';
 import { toRxMethod } from './decorateMethod.js';
@@ -165,7 +165,13 @@ export class ApiRx extends ApiBase<'rxjs'> {
    * ```
    */
   public static create (options?: ApiOptions): Observable<ApiRx> {
-    return new ApiRx(options).isReady;
+    const instance = new ApiRx(options);
+    const promise = instance._orRetryError(firstValueFrom(instance.isReady));
+
+    // Swallow the rejection when there are no subscribers
+    promise.catch(noop);
+
+    return from(promise);
   }
 
   /**

@@ -55,6 +55,8 @@ export interface ProviderInterface {
   readonly isClonable: boolean;
   /** true if the provider is currently connected (ws/sc has connection logic) */
   readonly isConnected: boolean;
+  /** (optional) the error when the provider ran out of retries and stopped connecting */
+  readonly retryError?: Error | null;
   /** (optional) stats for the provider with connections/bytes */
   readonly stats?: ProviderStats;
   /** (optional) stats for the provider with connections/bytes */
@@ -67,6 +69,16 @@ export interface ProviderInterface {
   send <T = any> (method: string, params: unknown[], isCacheable?: boolean): Promise<T>;
   subscribe (type: string, method: string, params: unknown[], cb: ProviderInterfaceCallback): Promise<number | string>;
   unsubscribe (type: string, method: string, id: number | string): Promise<boolean>;
+}
+
+/** Options to control how a provider retries a failed or dropped connection */
+export interface ProviderRetryOptions {
+  /** The delay (in ms) between retries. Defaults to 2500 */
+  delay?: number;
+  /** When set, the delay doubles after each round of retries over all endpoints, up to this value (in ms). Up to 20% is randomly taken off each delay */
+  maxDelay?: number;
+  /** The number of retries after a failed or dropped connection, before giving up. Each endpoint tried counts as one. Defaults to no limit */
+  maxRetries?: number;
 }
 
 /** Stats for a specific endpoint */

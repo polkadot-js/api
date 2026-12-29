@@ -151,14 +151,14 @@ export class ApiPromise extends ApiBase<'promise'> {
     const instance = new ApiPromise(options);
 
     if (options && options.throwOnConnect) {
-      return instance.isReadyOrError;
+      return instance._orRetryError(instance.isReadyOrError);
     }
 
     // Swallow any rejections on isReadyOrError
     // (in Node 15.x this creates issues, when not being looked at)
     instance.isReadyOrError.catch(noop);
 
-    return instance.isReady;
+    return instance._orRetryError(instance.isReady);
   }
 
   /**
