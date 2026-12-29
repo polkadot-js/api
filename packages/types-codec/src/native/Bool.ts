@@ -6,6 +6,22 @@ import type { AnyBool, Codec, Inspect, IU8a, Registry } from '../types/index.js'
 
 import { isU8a, u8aToHex } from '@polkadot/util';
 
+/** @internal */
+function decodeBool (value: bool | AnyBool | Uint8Array | number): boolean {
+  if (isU8a(value)) {
+    // SCALE only defines 0x00 (false) and 0x01 (true) for bool
+    if (value.length && value[0] > 1) {
+      throw new Error(`Invalid bool encoding, expected 0x00 or 0x01 as the first byte, found 0x${value[0].toString(16).padStart(2, '0')}`);
+    }
+
+    return value[0] === 1;
+  }
+
+  return value instanceof Boolean
+    ? value.valueOf()
+    : !!value;
+}
+
 /**
  * @name bool
  * @description
@@ -20,13 +36,7 @@ export class bool extends Boolean implements Codec {
   public isStorageFallback?: boolean;
 
   constructor (registry: Registry, value: bool | AnyBool | Uint8Array | number = false) {
-    super(
-      isU8a(value)
-        ? value[0] === 1
-        : value instanceof Boolean
-          ? value.valueOf()
-          : !!value
-    );
+    super(decodeBool(value));
 
     this.registry = registry;
   }

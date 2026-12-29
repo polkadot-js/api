@@ -23,6 +23,22 @@ describe('Bool', (): void => {
     testDecode('boolean', true, true);
     testDecode('number', 1, true);
     testDecode('Uint8Array', Uint8Array.from([1]), true);
+    testDecode('Uint8Array (false)', Uint8Array.from([0]), false);
+    testDecode('Uint8Array (empty)', Uint8Array.from([]), false);
+    testDecode('boolean (false)', false, false);
+    testDecode('number (false)', 0, false);
+
+    it('rejects a bool byte other than 0x00/0x01', (): void => {
+      expect(() => new Bool(registry, Uint8Array.from([2]))).toThrow(/Invalid bool encoding/);
+      expect(() => new Bool(registry, Uint8Array.from([0xff]))).toThrow(/Invalid bool encoding/);
+      expect(() => registry.createType('(bool, u8)', new Uint8Array([2, 7]))).toThrow(/Invalid bool encoding/);
+      expect(() => registry.createType('Vec<bool>', new Uint8Array([8, 1, 2]))).toThrow(/Invalid bool encoding/);
+    });
+
+    it('decodes bool values inside a tuple and Vec', (): void => {
+      expect(registry.createType('(bool, u8)', new Uint8Array([1, 7])).toJSON()).toEqual([true, 7]);
+      expect(registry.createType('Vec<bool>', new Uint8Array([8, 0, 1])).toJSON()).toEqual([false, true]);
+    });
   });
 
   describe('encode', (): void => {
