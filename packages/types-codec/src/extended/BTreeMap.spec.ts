@@ -81,6 +81,52 @@ describe('BTreeMap', (): void => {
     ).toBe(true);
   });
 
+  describe('eq', (): void => {
+    const map = new (BTreeMap.with(U32, Text))(registry, new Map([[1, 'a'], [2, 'b']]));
+
+    it('compares by value', (): void => {
+      expect(map.eq(new (BTreeMap.with(U32, Text))(registry, map.toU8a()))).toBe(true);
+      expect(map.eq(new (BTreeMap.with(U32, Text))(new TypeRegistry(), new Map([[2, 'b'], [1, 'a']])))).toBe(true);
+      expect(map.eq(new (BTreeMap.with(U32, Text))(registry, new Map([[1, 'a']])))).toBe(false);
+      expect(map.eq(new (BTreeMap.with(U32, Text))(registry, new Map([[1, 'a'], [3, 'b']])))).toBe(false);
+      expect(map.eq(new (BTreeMap.with(U32, Text))(registry, new Map([[1, 'b'], [2, 'a']])))).toBe(false);
+    });
+
+    it('compares HashMap independent of order', (): void => {
+      const a = registry.createType('HashMap<Text, u32>', { a: 1, b: 2 });
+      const b = registry.createType('HashMap<Text, u32>', { b: 2, a: 1 }); // eslint-disable-line sort-keys
+
+      expect(a.eq(b)).toBe(true);
+    });
+
+    it('compares against raw values', (): void => {
+      expect(map.eq(new Map([[2, 'b'], [1, 'a']]))).toBe(true);
+      expect(map.eq([[2, 'b'], [1, 'a']])).toBe(true);
+      expect(map.eq({ 1: 'a', 2: 'b' })).toBe(true);
+      expect(map.eq({ 1: 'a', 2: 'c' })).toBe(false);
+    });
+
+    it('does not match duplicates', (): void => {
+      expect(map.eq([[1, 'a'], [1, 'a']])).toBe(false);
+    });
+
+    it('compares nested', (): void => {
+      const create = (value: unknown) => registry.createType('{"total":"u32","points":"BTreeMap<AccountId, BTreeMap<u32, u32>>"}', value);
+      const account = registry.createType('AccountId', new Uint8Array(32).fill(1)).toString();
+
+      expect(create({ points: { [account]: { 1: 2 } }, total: 2 }).eq(create({ points: { [account]: { 1: 2 } }, total: 2 }))).toBe(true);
+      expect(create({ points: { [account]: { 1: 2 } }, total: 2 }).eq(create({ points: { [account]: { 1: 3 } }, total: 2 }))).toBe(false);
+    });
+
+    it('returns false on unrelated values', (): void => {
+      const accounts = registry.createType('BTreeMap<u32, AccountId>', new Map([[1, new Uint8Array(32)]]));
+
+      [undefined, null, 1, 'abc', '0x01', true, [1], [[1, 'abc']], { a: 1 }, new Text(registry, 'a'), new U32(registry, 1), map, registry.createType('BTreeMap<u32, u32>', { 1: 1 })].forEach((other) =>
+        expect(accounts.eq(other)).toBe(false)
+      );
+    });
+  });
+
   it('decodes within more complicated types', (): void => {
     const s = new Struct(registry, {
       placeholder: U32,

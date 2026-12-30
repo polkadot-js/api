@@ -7,6 +7,7 @@ import type { AnyJson, Codec, CodecClass, Inspect, ISet, IU8a, Registry } from '
 import { compactFromU8aLim, compactToU8a, isHex, isU8a, logger, stringify, u8aConcatStrict, u8aToHex, u8aToU8a } from '@polkadot/util';
 
 import { compareSet, decodeU8aVec, sortSet, typeToConstructor } from '../utils/index.js';
+import { createKeyLookup } from '../utils/util.js';
 
 const l = logger('BTreeSet');
 
@@ -134,7 +135,14 @@ export class BTreeSet<V extends Codec = Codec> extends Set<V> implements ISet<V>
    * @description Compares the value of the input to see if there is a match
    */
   public eq (other?: unknown): boolean {
-    return compareSet(this, other);
+    try {
+      const findValue = createKeyLookup(this.registry, this.#ValClass, this.values());
+
+      return this === other || compareSet(this, other, (value) => !!findValue(value));
+    } catch {
+      // the other value cannot be converted to or compared with our types
+      return false;
+    }
   }
 
   /**

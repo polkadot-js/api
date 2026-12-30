@@ -126,6 +126,53 @@ describe('BTreeSet', (): void => {
     ).toBe(true);
   });
 
+  describe('eq', (): void => {
+    const set = new BTreeSet(registry, U32, new Set([1, 2, 300]));
+
+    it('compares by value', (): void => {
+      expect(set.eq(new BTreeSet(registry, U32, set.toU8a()))).toBe(true);
+      expect(set.eq(new BTreeSet(new TypeRegistry(), 'u32', new Set([300, 2, 1])))).toBe(true);
+      expect(set.eq(new BTreeSet(registry, U32, new Set([1, 2])))).toBe(false);
+      expect(set.eq(new BTreeSet(registry, U32, new Set([1, 2, 3])))).toBe(false);
+      expect(new BTreeSet(registry, U32, new Set([1, 2])).eq(set)).toBe(false);
+    });
+
+    it('compares against raw values', (): void => {
+      expect(set.eq([300, 1, 2])).toBe(true);
+      expect(set.eq(new Set([2, 1, 300]))).toBe(true);
+      expect(set.eq([1, 2, 301])).toBe(false);
+      expect(new BTreeSet(registry, MockStruct, new Set([{ int: 0, text: 'a' }])).eq([{ int: 0, text: 'a' }])).toBe(true);
+      expect(new BTreeSet(registry, MockStruct, new Set([{ int: 0, text: 'a' }])).eq([{ text: 'a' }])).toBe(false);
+    });
+
+    it('does not match duplicates', (): void => {
+      expect(new BTreeSet(registry, U32, new Set([1, 2])).eq([1, 1])).toBe(false);
+      expect(new BTreeSet(registry, U32, new Set([1, 2])).eq(new Set([new U32(registry, 1), new U32(registry, 1)]))).toBe(false);
+    });
+
+    it('compares Option values', (): void => {
+      const none = new BTreeSet(registry, 'Option<bool>', new Set([null]));
+
+      expect(none.eq(new BTreeSet(registry, 'Option<bool>', new Set([null])))).toBe(true);
+      expect(none.eq(new BTreeSet(registry, 'Option<bool>', new Set([true])))).toBe(false);
+    });
+
+    it('compares nested', (): void => {
+      const create = (value: unknown) => registry.createType('Option<(u8, BTreeSet<BTreeSet<u32>>)>', value);
+
+      expect(create([1, [[1, 2], [3]]]).eq(create([1, [[3], [2, 1]]]))).toBe(true);
+      expect(create([1, [[1, 2], [3]]]).eq(create([1, [[1], [2, 3]]]))).toBe(false);
+    });
+
+    it('returns false on unrelated values', (): void => {
+      const accounts = new BTreeSet(registry, 'AccountId', new Set([new Uint8Array(32)]));
+
+      [undefined, null, 1, 'abc', '0x01', true, ['abc'], [undefined], [{ a: 1, b: 2 }], new Text(registry, 'a'), new U32(registry, 1), set].forEach((other) =>
+        expect(accounts.eq(other)).toBe(false)
+      );
+    });
+  });
+
   it('decodes within more complicated types', (): void => {
     const s = new Struct(registry, {
       placeholder: U32,
