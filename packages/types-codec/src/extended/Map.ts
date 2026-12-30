@@ -11,6 +11,7 @@ import { Enum } from '../base/Enum.js';
 import { Raw } from '../native/Raw.js';
 import { Struct } from '../native/Struct.js';
 import { compareMap, decodeU8a, sortMap, typeToConstructor } from '../utils/index.js';
+import { createKeyLookup } from '../utils/util.js';
 
 const l = logger('Map');
 
@@ -147,7 +148,12 @@ export class CodecMap<K extends Codec = Codec, V extends Codec = Codec> extends 
    * @description Compares the value of the input to see if there is a match
    */
   public eq (other?: unknown): boolean {
-    return compareMap(this, other);
+    try {
+      return this === other || compareMap(this, other, createKeyLookup(this.registry, this.#KeyClass, this.keys()));
+    } catch {
+      // the other value cannot be converted to or compared with our types
+      return false;
+    }
   }
 
   /**
