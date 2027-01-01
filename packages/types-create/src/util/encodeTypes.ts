@@ -131,7 +131,7 @@ const encoders: Record<TypeDefInfo, (registry: Registry, typeDef: TypeDef) => st
 
     return stringify({
       _set: sub.reduce((all, { index, name }, count) =>
-        objectSpread(all, { [`${name || `Unknown${index || count}`}`]: index || count }),
+        objectSpread(all, { [`${name || `Unknown${index ?? count}`}`]: index ?? count }),
       { _bitLength: length || 8 })
     });
   },

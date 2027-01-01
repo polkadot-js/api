@@ -74,6 +74,20 @@ describe('createType', (): void => {
     ).toEqual('B');
   });
 
+  it('allows creation of an indexed enum where a later variant has index 0', (): void => {
+    const type = '{"_enum": {"A": 1, "B": 0} }';
+
+    expect(
+      registry.createTypeUnsafe(type, ['A']).toU8a()
+    ).toEqual(new Uint8Array([1]));
+    expect(
+      registry.createTypeUnsafe(type, ['B']).toU8a()
+    ).toEqual(new Uint8Array([0]));
+    expect(
+      registry.createTypeUnsafe(type, [new Uint8Array([0])]).toJSON()
+    ).toEqual('B');
+  });
+
   it('allows creation of a Result', (): void => {
     expect(
       registry.createTypeUnsafe('Result<u32,Text>', ['0x011064656667']).toJSON()
