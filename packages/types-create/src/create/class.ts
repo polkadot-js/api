@@ -98,7 +98,7 @@ const infoMapping: Record<TypeDefInfo, (registry: Registry, value: TypeDef) => C
             throw new Error('No name found in sub definition');
           }
 
-          out[name] = index || count;
+          out[name] = index ?? count;
 
           return out;
         }, {})

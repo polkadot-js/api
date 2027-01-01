@@ -214,4 +214,34 @@ describe('encodeTypeDef', (): void => {
       }
     });
   });
+
+  it('keeps an index of 0 on a later entry of a set', (): void => {
+    expect(
+      JSON.parse(encodeTypeDef(registry, {
+        info: TypeDefInfo.Set,
+        length: 8,
+        sub: [
+          {
+            index: 1,
+            info: TypeDefInfo.UInt,
+            name: 'A',
+            type: ''
+          },
+          {
+            index: 0,
+            info: TypeDefInfo.UInt,
+            name: 'None',
+            type: ''
+          }
+        ],
+        type: ''
+      }))
+    ).toEqual({
+      _set: {
+        A: 1,
+        None: 0,
+        _bitLength: 8
+      }
+    });
+  });
 });
